@@ -15,13 +15,24 @@ import {
   SWIPE_THRESHOLD_PX,
   TILE_MIN_WIDTH_PX,
   TODO_UNDO_MS,
+  CALENDAR_REFRESH_MS,
   TODO_FEATURE_MOVE,
   TODO_FEATURE_DELETE,
   TODO_FEATURE_DUE_DATE,
   TODO_FEATURE_DUE_DATETIME,
 } from "./const";
 import { GestureDetector, runAction, type ActionKind, type SwipeDirection } from "./actions";
-import { conditionsHold, normalizeConfig, parseAspectRatio, validateConfig } from "./config";
+import { conditionsHold, hasCountdown, normalizeConfig, parseAspectRatio, validateConfig } from "./config";
+import {
+  buildAgenda,
+  countdown,
+  localIso,
+  nextYearly,
+  parseMoment,
+  startOfDay,
+  type AgendaDay,
+  type CalendarEvent,
+} from "./schedule";
 import { resolveLanguage, translate } from "./i18n";
 import { CARD_STYLES } from "./styles";
 import { describeDue, dueChange, dueFields, formatRelativeTime, sortByDue } from "./time";
@@ -143,6 +154,26 @@ interface NoteSource {
   entityId: string;
   /** Content of the QR code on the page, empty when there is none. */
   qr: string;
+  /** The calendar.* entities listed on the page, empty when there are none. */
+  calendar: string[];
+  /** Which of the calendars Home Assistant knows ("10" for the first of two), so a missing one is noticed once states arrive. */
+  calendarFound: string;
+  calendarDays: number;
+  /** The date the page counts to, as configured or read from countdown_entity; empty without a countdown. */
+  countdown: string;
+  countdownSet: boolean;
+  countdownYearly: boolean;
+  /** One-tap items under a to-do list. */
+  suggestions: string[];
+}
+
+interface CalendarState {
+  events?: Array<{ calendar: string; events: CalendarEvent[] }>;
+  loaded: number;
+  error: string;
+  token: number;
+  /** The calendar entities as last seen, to notice a new or changed event. */
+  states?: string;
 }
 
 interface ResolvedImage {
@@ -301,6 +332,10 @@ export class PinboardCard extends HTMLElement {
   /** While an item is dragged, list updates wait so the rows under the finger stay put. */
   private _todoDragging = false;
   private _todoDeferred = false;
+  /** Events per calendar page (by its calendars and days), so turning between two calendar pages does not reload them. */
+  private _calendars = new Map<string, CalendarState>();
+  /** What the agenda on the page showed when it was drawn, to redraw it only when an event ends or a day begins. */
+  private _agendaShown = "";
   private _markdownReady = customElements.get("ha-markdown") !== undefined;
 
   constructor() {
@@ -318,6 +353,7 @@ export class PinboardCard extends HTMLElement {
     this._metaTimer = window.setInterval(() => {
       this._refreshVisible();
       this._renderMeta();
+      this._tickNote();
     }, 30_000);
   }
 
@@ -359,6 +395,7 @@ export class PinboardCard extends HTMLElement {
     this._resolved.clear();
     this._unsubscribeTemplate();
     this._unsubscribeTodo();
+    this._resetCalendar();
     this._stopAudio();
     this._visible = this._computeVisible();
     if (this._config.layout === "grid" && this._config.entries.length > 1) {
@@ -409,9 +446,18 @@ export class PinboardCard extends HTMLElement {
   private _watchedChanged(previous: HomeAssistant, next: HomeAssistant): boolean {
     if (previous.states === next.states) return false;
     const slide = this._slide;
-    const ids = [slide.note_entity, slide.image_entity, slide.audio_entity, slide.todo_entity, slide.qr_entity, ...slide.markers.map((m) => m.entity)];
+    const ids = [
+      slide.note_entity,
+      slide.image_entity,
+      slide.audio_entity,
+      slide.todo_entity,
+      slide.qr_entity,
+      slide.countdown_entity,
+      ...slide.calendar_entity,
+      ...slide.markers.map((m) => m.entity),
+    ];
     for (const other of this._config?.slides ?? []) {
-      for (const condition of other.visible) ids.push(condition.entity);
+      for (const condition of other.visible) ids.push(condition.entity ?? "");
     }
     return ids.some((id) => id && previous.states[id] !== next.states[id]);
   }
@@ -420,7 +466,9 @@ export class PinboardCard extends HTMLElement {
     const config = this._config;
     if (!config) return false;
     return config.slides.some((slide) =>
-      slide.visible.some((condition) => !previous || previous.states[condition.entity] !== next.states[condition.entity]),
+      slide.visible.some(
+        (condition) => condition.entity && (!previous || previous.states[condition.entity] !== next.states[condition.entity]),
+      ),
     );
   }
 
@@ -496,7 +544,7 @@ export class PinboardCard extends HTMLElement {
       (slide) =>
         !(config.expired_slides === "hide" && slide.expires && isExpired(slide.expires, now)) &&
         hasStarted(slide.starts, now) &&
-        conditionsHold(slide.visible, states),
+        conditionsHold(slide.visible, states, now),
     );
     // Never hide everything: an all-expired card still shows its first slide.
     return visible.length > 0 ? visible : config.slides.slice(0, 1);
@@ -1015,6 +1063,7 @@ export class PinboardCard extends HTMLElement {
       this._applyNoteColor(view, slide);
       this._ensureTemplate(slide);
       this._ensureTodo(slide);
+      this._ensureCalendar(slide);
       const source = this._noteSource(slide);
       if (view === this._currentFace) this._lastNote = source;
       view.editButton.classList.toggle("hidden", !source.editable);
@@ -1096,9 +1145,9 @@ export class PinboardCard extends HTMLElement {
 
   private _applyNoteTitle(view: FaceView, slide: Slide): void {
     const title = slide.title || this._config?.title || "";
-    const listName = slide.todo_entity
-      ? (this._hass?.states[slide.todo_entity]?.attributes.friendly_name as string | undefined)
-      : undefined;
+    // A page about one list, calendar or date is named after its entity when it has no title of its own.
+    const named = slide.todo_entity || (slide.calendar_entity.length === 1 ? slide.calendar_entity[0] : "") || slide.countdown_entity;
+    const listName = named ? (this._hass?.states[named]?.attributes.friendly_name as string | undefined) : undefined;
     view.noteTitle.textContent = title || listName || translate(this._lang, "note");
     view.noteHeader.classList.toggle("no-title", !title && !listName);
   }
@@ -1689,6 +1738,13 @@ export class PinboardCard extends HTMLElement {
       changed: "",
       entityId: "",
       qr: this._qrContent(slide),
+      calendar: slide.calendar_entity,
+      calendarFound: this._hass ? slide.calendar_entity.map((id) => (this._hass?.states[id] ? "1" : "0")).join("") : "",
+      calendarDays: slide.calendar_days,
+      countdown: this._countdownTarget(slide),
+      countdownSet: hasCountdown(slide),
+      countdownYearly: slide.countdown_repeat === "yearly",
+      suggestions: slide.todo_suggestions,
     };
     if (!config) return empty;
     if (slide.todo_entity) {
@@ -1725,11 +1781,11 @@ export class PinboardCard extends HTMLElement {
     }
     const max = typeof entity.attributes.max === "number" ? entity.attributes.max : null;
     return this._withTemplate({
+      ...empty,
       text,
       raw: text,
       templated: false,
       todo: "",
-      qr: empty.qr,
       editable: !attr && NOTE_ENTITY_DOMAINS.includes(domain),
       error: "",
       max,
@@ -1787,7 +1843,16 @@ export class PinboardCard extends HTMLElement {
     }
     this._ensureTemplate(slide);
     this._ensureTodo(slide);
-    if (slide.todo_entity) this._applyNoteTitle(view, slide);
+    if (slide.calendar_entity.length) {
+      // A calendar's state and next-event attributes change when an event starts, ends or is added.
+      const states = JSON.stringify(slide.calendar_entity.map((id) => this._hass?.states[id] ?? null));
+      const known = this._calendars.get(this._calendarKeyOf(this._calendarIds(slide), slide.calendar_days));
+      const changed = Boolean(known?.states) && states !== known?.states;
+      this._ensureCalendar(slide, changed);
+      const state = this._calendars.get(this._calendarKeyOf(this._calendarIds(slide), slide.calendar_days));
+      if (state) state.states = states;
+    }
+    if (slide.todo_entity || slide.calendar_entity.length || slide.countdown_entity) this._applyNoteTitle(view, slide);
     const source = this._noteSource(slide);
     const last = this._lastNote;
     if (
@@ -1800,6 +1865,9 @@ export class PinboardCard extends HTMLElement {
       last.changed === source.changed &&
       last.entityId === source.entityId &&
       last.qr === source.qr &&
+      last.countdown === source.countdown &&
+      last.calendar.join() === source.calendar.join() &&
+      last.calendarFound === source.calendarFound &&
       (!source.todo || last.todo === source.todo)
     ) {
       return;
@@ -1921,13 +1989,19 @@ export class PinboardCard extends HTMLElement {
       return;
     }
     if (source.qr) body.append(this._qrElement(source.qr));
+    if (source.countdownSet) body.append(this._countdownElement(source));
     if (source.todo) {
       if (source.text.trim()) body.append(this._markdownElement(source.text));
       this._renderTodo(body, source);
       return;
     }
+    if (source.calendar.length) {
+      if (source.text.trim()) body.append(this._markdownElement(source.text));
+      this._renderAgenda(body, source);
+      return;
+    }
     if (!source.text.trim()) {
-      if (source.qr) return;
+      if (source.qr || body.querySelector(".countdown")) return;
       const div = document.createElement("div");
       div.className = "note-empty";
       const strong = document.createElement("span");
@@ -1971,6 +2045,237 @@ export class PinboardCard extends HTMLElement {
       return;
     }
     body.append(this._markdownElement(source.text));
+  }
+
+  /** The date a countdown page counts to: the entity's state when countdown_entity is set, otherwise the configured date. */
+  private _countdownTarget(slide: Slide): string {
+    if (slide.countdown_entity) {
+      const entity = this._hass?.states[slide.countdown_entity];
+      if (!entity || entity.state === "unknown" || entity.state === "unavailable") return "";
+      return entity.state;
+    }
+    return slide.countdown;
+  }
+
+  private _countdownElement(source: NoteSource): HTMLElement {
+    const t = (key: string, vars?: Record<string, string | number>) => translate(this._lang, key, vars);
+    const box = document.createElement("div");
+    box.className = "countdown";
+    const parsed = parseMoment(source.countdown);
+    if (!parsed) {
+      box.classList.add("countdown-error");
+      box.textContent = t("countdownInvalid");
+      return box;
+    }
+    const now = new Date();
+    const moment = source.countdownYearly ? nextYearly(parsed, now) : parsed;
+    const left = countdown(moment, now);
+    const value = document.createElement("span");
+    value.className = "countdown-value";
+    const unit = document.createElement("span");
+    unit.className = "countdown-unit";
+    if (left.value === 0) {
+      box.classList.add("countdown-now");
+      value.textContent = t(moment.allDay || left.unit === "day" ? "countdownToday" : "countdownNow");
+    } else {
+      // "12 days", "1 Tag", "3 heures": the number and its unit come apart so the number can be large.
+      const parts = new Intl.NumberFormat(this._lang, { style: "unit", unit: left.unit, unitDisplay: "long" }).formatToParts(left.value);
+      value.textContent = parts.filter((p) => p.type === "integer" || p.type === "group").map((p) => p.value).join("");
+      unit.textContent = parts.filter((p) => p.type === "unit").map((p) => p.value).join("");
+      if (!value.textContent) value.textContent = String(left.value);
+    }
+    box.classList.toggle("countdown-past", left.past);
+    const options: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short" };
+    if (moment.date.getFullYear() !== now.getFullYear()) options.year = "numeric";
+    if (!moment.allDay) {
+      options.hour = "2-digit";
+      options.minute = "2-digit";
+    }
+    const date = new Intl.DateTimeFormat(this._lang, options).format(moment.date);
+    const caption = document.createElement("span");
+    caption.className = "countdown-caption";
+    caption.textContent = left.value === 0 ? date : t(left.past ? "countdownSince" : "countdownUntil", { date });
+    box.append(value);
+    if (unit.textContent) box.append(unit);
+    box.append(caption);
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", [value.textContent, unit.textContent, caption.textContent].filter(Boolean).join(" "));
+    return box;
+  }
+
+  private _calendarIds(slide: Slide | NoteSource): string[] {
+    const ids = "calendar" in slide ? slide.calendar : slide.calendar_entity;
+    return ids.filter((id) => this._hass?.states[id]);
+  }
+
+  private _calendarKeyOf(ids: string[], days: number): string {
+    return `${ids.join(",")}|${days}`;
+  }
+
+  private _calendarState(source: NoteSource): CalendarState | undefined {
+    return this._calendars.get(this._calendarKeyOf(this._calendarIds(source), source.calendarDays));
+  }
+
+  /** Asks Home Assistant for the coming events of a calendar page, at most every CALENDAR_REFRESH_MS unless forced. */
+  private _ensureCalendar(slide: Slide, force = false): void {
+    const hass = this._hass;
+    const ids = this._calendarIds(slide);
+    if (!hass || !ids.length) return;
+    const key = this._calendarKeyOf(ids, slide.calendar_days);
+    const state: CalendarState = this._calendars.get(key) ?? { loaded: 0, error: "", token: 0 };
+    if (!force && Date.now() - state.loaded < CALENDAR_REFRESH_MS) return;
+    state.loaded = Date.now();
+    const token = ++state.token;
+    this._calendars.set(key, state);
+    const now = new Date();
+    const today = startOfDay(now);
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate() + slide.calendar_days);
+    hass
+      .callWS<{ response?: Record<string, { events?: CalendarEvent[] }> }>({
+        type: "call_service",
+        domain: "calendar",
+        service: "get_events",
+        target: { entity_id: ids },
+        service_data: { start_date_time: localIso(now), end_date_time: localIso(end) },
+        return_response: true,
+      })
+      .then((result) => {
+        if (token !== state.token || this._calendars.get(key) !== state) return;
+        state.events = ids.map((calendar) => ({ calendar, events: result?.response?.[calendar]?.events ?? [] }));
+        state.error = "";
+        this._redrawCalendar();
+      })
+      .catch((err: unknown) => {
+        if (token !== state.token || this._calendars.get(key) !== state) return;
+        console.warn("Pinboard: could not load the calendar", err);
+        state.error = err instanceof Error ? err.message : String((err as { message?: unknown })?.message ?? err);
+        // Try again at the next tick rather than in fifteen minutes.
+        state.loaded = 0;
+        this._redrawCalendar();
+      });
+  }
+
+  private _resetCalendar(): void {
+    this._calendars.clear();
+    this._agendaShown = "";
+  }
+
+  private _redrawCalendar(): void {
+    if (!this._els || this._editing || this._slide.kind !== "note" || !this._slide.calendar_entity.length) return;
+    this._renderNote(this._currentFace, this._noteSource(this._slide));
+    this._updateScrollState(this._currentFace);
+  }
+
+  private _agenda(source: NoteSource): AgendaDay[] {
+    return buildAgenda(this._calendarState(source)?.events ?? [], source.calendarDays);
+  }
+
+  private _agendaKey(days: AgendaDay[]): string {
+    return days.map((day) => `${day.day.getTime()}:${day.events.map((e) => `${e.start.getTime()}-${e.summary}`).join(",")}`).join("|");
+  }
+
+  private _renderAgenda(body: HTMLElement, source: NoteSource): void {
+    const t = (key: string, vars?: Record<string, string | number>) => translate(this._lang, key, vars);
+    const hass = this._hass;
+    if (!hass) return;
+    for (const id of source.calendar.filter((id) => !hass.states[id])) {
+      const div = document.createElement("div");
+      div.className = "error-text";
+      div.textContent = t("calendarMissing", { entity: id });
+      body.append(div);
+    }
+    if (!source.calendar.some((id) => hass.states[id])) return;
+    const state = this._calendarState(source);
+    if (state?.error && !state.events) {
+      const div = document.createElement("div");
+      div.className = "error-text";
+      div.textContent = `${t("calendarError")}: ${state.error}`;
+      body.append(div);
+      return;
+    }
+    if (!state?.events) {
+      const div = document.createElement("div");
+      div.className = "note-empty";
+      div.textContent = t("historyLoading");
+      body.append(div);
+      return;
+    }
+    const days = this._agenda(source);
+    this._agendaShown = this._agendaKey(days);
+    if (!days.length) {
+      const div = document.createElement("div");
+      div.className = "note-empty";
+      const strong = document.createElement("span");
+      strong.textContent = t("calendarEmpty", { count: source.calendarDays });
+      div.append(strong);
+      body.append(div);
+      return;
+    }
+    const now = new Date();
+    const several = source.calendar.length > 1;
+    const time = new Intl.DateTimeFormat(this._lang, { hour: "2-digit", minute: "2-digit" });
+    const list = document.createElement("div");
+    list.className = "agenda";
+    for (const day of days) {
+      const group = document.createElement("div");
+      group.className = "agenda-day";
+      const heading = document.createElement("div");
+      heading.className = "agenda-date";
+      const offset = Math.round((day.day.getTime() - startOfDay(now).getTime()) / (24 * 3600 * 1000));
+      if (offset <= 1) {
+        const text = new Intl.RelativeTimeFormat(this._lang, { numeric: "auto" }).format(offset, "day");
+        heading.textContent = text.charAt(0).toLocaleUpperCase(this._lang) + text.slice(1);
+      } else {
+        heading.textContent = new Intl.DateTimeFormat(this._lang, { weekday: "long", day: "numeric", month: "long" }).format(day.day);
+      }
+      group.append(heading);
+      for (const event of day.events) {
+        const row = document.createElement("div");
+        row.className = "agenda-event";
+        const when = document.createElement("span");
+        when.className = "agenda-time";
+        if (event.allDay) {
+          when.textContent = t("calendarAllDay");
+        } else if (event.continued) {
+          when.textContent = t("calendarUntil", { time: time.format(event.end) });
+        } else {
+          when.textContent = time.format(event.start);
+        }
+        const what = document.createElement("span");
+        what.className = "agenda-summary";
+        what.textContent = event.summary;
+        row.append(when, what);
+        const details = [event.location];
+        if (several) details.push(String(hass.states[event.calendar]?.attributes.friendly_name ?? event.calendar));
+        const extra = details.filter(Boolean).join(" · ");
+        if (extra) {
+          const small = document.createElement("small");
+          small.className = "agenda-detail";
+          small.textContent = extra;
+          row.append(small);
+        }
+        group.append(row);
+      }
+      list.append(group);
+    }
+    body.append(list);
+  }
+
+  /** Every 30 seconds: countdowns move on, finished events leave the agenda and stale calendars are fetched again. */
+  private _tickNote(): void {
+    if (!this._els || this._editing || this._tiles) return;
+    const slide = this._slide;
+    if (!slide || slide.kind !== "note") return;
+    const view = this._currentFace;
+    const source = this._lastNote;
+    if (source?.countdownSet) {
+      const box = view.noteBody.querySelector(".countdown");
+      if (box) box.replaceWith(this._countdownElement(source));
+    }
+    if (slide.calendar_entity.length) {
+      this._ensureCalendar(slide);
+      if (source && this._calendarState(source)?.events && this._agendaKey(this._agenda(source)) !== this._agendaShown) this._redrawCalendar();
+    }
   }
 
   private _renderTodo(body: HTMLElement, source: NoteSource): void {
@@ -2145,6 +2450,33 @@ export class PinboardCard extends HTMLElement {
       input.addEventListener("click", (ev) => ev.stopPropagation());
       add.append(input, button);
       body.append(add);
+    }
+
+    // Suggestions already on the list as open items are left out; a completed one is opened again instead of added twice.
+    const openNames = new Set(pending.map((item) => item.summary.trim().toLocaleLowerCase()));
+    const offered = source.suggestions.filter((name) => !openNames.has(name.toLocaleLowerCase()));
+    if (offered.length && this._todoEntity === source.todo) {
+      const chips = document.createElement("div");
+      chips.className = "todo-suggestions";
+      chips.setAttribute("role", "group");
+      chips.setAttribute("aria-label", t("todoSuggestions"));
+      for (const name of offered) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "todo-suggestion";
+        chip.innerHTML = `<ha-icon icon="mdi:plus"></ha-icon>`;
+        chip.append(document.createTextNode(name));
+        chip.setAttribute("aria-label", translate(this._lang, "todoSuggest", { title: name }));
+        chip.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          chip.disabled = true;
+          const completed = done.find((item) => item.summary.trim().toLocaleLowerCase() === name.toLocaleLowerCase());
+          if (completed) void this._setTodoStatus(source.todo, completed, false);
+          else void this._addTodoItem(source.todo, name);
+        });
+        chips.append(chip);
+      }
+      body.append(chips);
     }
   }
 

@@ -40,7 +40,7 @@ const card = (page, index) => page.locator("#grid > .cell > pinboard-card").nth(
 
 test("demo renders every card without page errors", async () => {
   const { page, context, errors } = await openDemo();
-  assert.equal(await page.locator("#grid > .cell > pinboard-card").count(), 22);
+  assert.equal(await page.locator("#grid > .cell > pinboard-card").count(), 26);
   assert.deepEqual(errors, []);
   assert.equal(await card(page, 0).locator(".face.current .title-overlay").innerText(), "Kitchen");
   assert.equal(await card(page, 0).locator(".stage").getAttribute("aria-pressed"), "false");
@@ -826,8 +826,7 @@ test("small cards enlarge into a popup from the footer button or a long press", 
 
 test("QR code pages draw a scannable code and sticky paper follows sticky_color and the theme", async () => {
   const { page, context } = await openDemo();
-  const count = await page.locator("#grid > .cell > pinboard-card").count();
-  const wifi = card(page, count - 2);
+  const wifi = card(page, 20);
   await wifi.scrollIntoViewIfNeeded();
   const cur = () => wifi.locator(".face.current");
   await cur().locator(".qr svg").waitFor();
@@ -841,7 +840,7 @@ test("QR code pages draw a scannable code and sticky paper follows sticky_color 
   assert.equal(darkPaper, "#1e3a5c");
 
   // The entity-bound code appears once the entity has a value and vanishes with it.
-  const bound = card(page, count - 1);
+  const bound = card(page, 21);
   await bound.scrollIntoViewIfNeeded();
   assert.equal(await bound.locator(".face.current .qr svg").count(), 1);
   await bound.evaluate((el) => {
@@ -926,7 +925,7 @@ test("the editor emits config-changed", async () => {
 
 test("the public demo separates the showcase from technical fixtures", async () => {
   const { page, context, errors, failedResources } = await openDemo({ technical: false });
-  assert.equal(await page.locator("#showcase > .cell > pinboard-card").count(), 7);
+  assert.equal(await page.locator("#showcase > .cell > pinboard-card").count(), 9);
   assert.equal(await page.locator("#technical-tests").getAttribute("open"), null);
   assert.equal(await page.locator("#grid").isVisible(), false);
   assert.equal(await page.locator("ha-form pre").count(), 0);
@@ -1372,5 +1371,165 @@ test("open to-do items can be dragged or moved with the arrow keys into a new or
   const sorted = await mountCard(page, { type: "custom:pinboard-card", todo_entity: "todo.shopping", todo_sort: "due" });
   await page.waitForFunction(() => document.querySelector("#extra-card").shadowRoot.querySelectorAll(".face.current .todo-item").length > 0);
   assert.equal(await sorted.locator(".todo-handle").count(), 0);
+  await context.close();
+});
+
+test("calendar pages list the coming events of several calendars by day", async () => {
+  const { page, context, errors } = await openDemo();
+  const agenda = card(page, 22);
+  await agenda.scrollIntoViewIfNeeded();
+  const body = agenda.locator(".face.current .note-body");
+  await body.locator(".agenda").waitFor();
+  const call = await page.evaluate(() => window.__calendarCalls[0]);
+  assert.deepEqual(call.target.entity_id, ["calendar.family", "calendar.waste"]);
+  assert.equal(call.return_response, true);
+  const days = await body.locator(".agenda-date").allInnerTexts();
+  assert.match(days[0], /today/i);
+  assert.match(days[1], /tomorrow/i);
+  const text = await body.innerText();
+  assert.doesNotMatch(text, /Already over/);
+  const visit = body.locator(".agenda-day").nth(0).locator(".agenda-time").first();
+  assert.equal(await visit.innerText(), "All day");
+  const tomorrow = await body.locator(".agenda-day").nth(1).innerText();
+  assert.match(tomorrow, /Paper bin[\s\S]*Waste collection/);
+  assert.match(tomorrow, /Dentist[\s\S]*Market Street 4 · Family/);
+
+  // A change to a calendar entity fetches the events again.
+  const before = await page.evaluate(() => window.__calendarCalls.length);
+  await page.evaluate(() => window.__setState("calendar.family", "on"));
+  await page.waitForFunction((n) => window.__calendarCalls.length > n, before);
+
+  // A missing calendar says so; a calendar without events in reach says that.
+  let el = await mountCard(page, { type: "custom:pinboard-card", calendar_entity: "calendar.nope" });
+  assert.match(await el.locator(".face.current .note-body").innerText(), /Calendar calendar\.nope not found/);
+  el = await mountCard(page, { type: "custom:pinboard-card", calendar_entity: "calendar.waste", calendar_days: 1 });
+  await el.locator(".face.current .note-empty").filter({ hasText: "No events" }).waitFor();
+  assert.equal(await el.locator(".face.current .layer-note .title").innerText(), "Waste collection");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("countdown pages count the days to a date, a yearly date or an entity's date", async () => {
+  const { page, context } = await openDemo();
+  const counter = card(page, 23);
+  await counter.scrollIntoViewIfNeeded();
+  const cur = () => counter.locator(".face.current");
+  assert.equal(await cur().locator(".countdown-value").innerText(), "12");
+  assert.equal(await cur().locator(".countdown-unit").innerText(), "days");
+  assert.match(await cur().locator(".countdown-caption").innerText(), /^until /);
+  assert.match(await cur().locator(".note-body").innerText(), /Pack the tent/);
+
+  await counter.locator(".stage").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(800);
+  assert.equal(await cur().locator(".countdown-value").innerText(), "3"); // birthday in 2016, next one in three days
+
+  // An input_datetime without a date says so, and follows the entity once it has one.
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(800);
+  assert.equal(await cur().locator(".layer-note .title").innerText(), "Countdown"); // the card title comes before the entity's name
+  assert.equal(await cur().locator(".countdown").innerText(), "No date to count down to.");
+  await page.evaluate(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 2);
+    const pad = (n) => String(n).padStart(2, "0");
+    window.__setState("input_datetime.holiday", `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await cur().locator(".countdown-value").innerText(), "2");
+  assert.match(await cur().locator(".countdown-caption").innerText(), /^since /);
+  assert.equal(await cur().locator(".countdown").evaluate((el) => el.classList.contains("countdown-past")), true);
+
+  // Today reads "Today", in the card's language.
+  const el = await mountCard(page, { type: "custom:pinboard-card", countdown: await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }) });
+  assert.equal(await el.locator(".face.current .countdown-value").innerText(), "Today");
+  await context.close();
+});
+
+test("pages with a time window show only on their days and between their times", async () => {
+  const { page, context } = await openDemo();
+  const result = await page.evaluate(() => {
+    const now = new Date();
+    const clock = (minutes) => {
+      const d = new Date(now.getTime() + minutes * 60000);
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    };
+    const days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    const today = days[now.getDay()];
+    const el = document.createElement("pinboard-card");
+    el.setConfig({ type: "custom:pinboard-card", slides: [
+      { note: "always" },
+      { note: "also always" },
+      { note: "now", visible: { weekdays: [today], after: clock(-60), before: clock(60) } },
+      { note: "other days", visible: { weekdays: days.filter((d) => d !== today) } },
+      { note: "later", visible: { after: clock(90), before: clock(120) } },
+    ] });
+    document.body.append(el);
+    const count = el.shadowRoot.querySelectorAll(".dots button").length;
+    el.remove();
+    return count;
+  });
+  assert.equal(result, 3); // dots appear from three pages on
+  await context.close();
+});
+
+test("quick-add suggestions add new items and reopen completed ones", async () => {
+  const { page, context } = await openDemo();
+  const list = card(page, 25);
+  await list.scrollIntoViewIfNeeded();
+  const chips = () => list.locator(".face.current .todo-suggestion").allInnerTexts();
+  await list.locator(".face.current .todo-suggestions").waitFor();
+  assert.deepEqual(await chips(), ["Milk", "Eggs", "Butter"]); // Bread is already on the list
+  assert.equal(await list.locator(".todo-suggestion").first().getAttribute("aria-label"), "Add “Milk”");
+
+  await list.locator(".todo-suggestion", { hasText: "Eggs" }).click();
+  await page.waitForFunction(() => window.__todoItems.some((i) => i.summary === "Eggs" && i.status === "needs_action"));
+  await list.locator(".todo-suggestion", { hasText: "Eggs" }).waitFor({ state: "detached" });
+
+  await list.locator(".todo-suggestion", { hasText: "Milk" }).click();
+  await page.waitForFunction(() => window.__todoItems.filter((i) => i.summary === "Milk").length === 1 && window.__todoItems.find((i) => i.summary === "Milk").status === "needs_action");
+  await list.locator(".todo-suggestion", { hasText: "Milk" }).waitFor({ state: "detached" });
+  assert.deepEqual(await chips(), ["Butter"]);
+  await context.close();
+});
+
+test("the editor sets calendars, countdowns, suggestions and time windows", async () => {
+  const { page, context } = await openDemo({ technical: false });
+  const configs = await page.evaluate(async () => {
+    const editor = document.querySelector("pinboard-card-editor");
+    const form = editor.shadowRoot.querySelector(".page-form");
+    const results = [];
+    editor.addEventListener("config-changed", (ev) => results.push(ev.detail.config));
+    const send = (value) => form.dispatchEvent(new CustomEvent("value-changed", { detail: { value } }));
+    send({ calendar_entity: ["calendar.family"], calendar_days: 7 });
+    send({ calendar_entity: ["calendar.family", "calendar.waste"], calendar_days: 14 });
+    send({ countdown: "2027-08-01", countdown_repeat: "yearly" });
+    send({ todo_suggestions: "Milk, Bread , ,Eggs" });
+    send({ visible_weekdays: ["sat", "sun"], visible_after: "08:00:00", visible_before: "" });
+    send({ visible_entity: "binary_sensor.doorbell", visible_state: "on" });
+    send({ visible_weekdays: [], visible_after: "", visible_entity: "" });
+    send({ countdown_repeat: "none", calendar_entity: [] });
+    const names = [...form.shadowRoot.querySelectorAll("[data-field]")].map((el) => el.dataset.field);
+    return { results, names };
+  });
+  const { results, names } = configs;
+  assert.equal(results[0].calendar_entity, "calendar.family");
+  assert.equal(results[0].calendar_days, undefined);
+  assert.deepEqual(results[1].calendar_entity, ["calendar.family", "calendar.waste"]);
+  assert.equal(results[1].calendar_days, 14);
+  assert.equal(results[2].countdown_repeat, "yearly");
+  assert.deepEqual(results[3].todo_suggestions, ["Milk", "Bread", "Eggs"]);
+  assert.deepEqual(results[4].visible, { weekdays: ["sat", "sun"], after: "08:00" });
+  assert.deepEqual(results[5].visible, { entity: "binary_sensor.doorbell", state: "on", weekdays: ["sat", "sun"], after: "08:00" });
+  assert.equal(results[6].visible, undefined);
+  assert.equal(results[7].countdown_repeat, undefined);
+  assert.equal(results[7].calendar_entity, undefined);
+  assert.equal(results[7].countdown, "2027-08-01");
+  for (const name of ["calendar_entity", "countdown", "countdown_entity", "countdown_repeat", "visible_weekdays", "visible_after", "visible_before"]) {
+    assert.ok(names.includes(name), `editor offers ${name}`);
+  }
   await context.close();
 });

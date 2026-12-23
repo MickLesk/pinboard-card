@@ -150,18 +150,21 @@ customElements.define("ha-form", class extends HTMLElement {
           label.classList.add("demo-toggle");
         } else if (selector.select && !selector.select.custom_value) {
           control = document.createElement("select");
+          control.multiple = Boolean(selector.select.multiple);
           for (const option of selector.select.options ?? []) {
             const item = typeof option === "string" ? { value: option, label: option } : option;
-            control.add(new Option(item.label, item.value));
+            const element = new Option(item.label, item.value);
+            if (control.multiple) element.selected = Array.isArray(value) && value.includes(item.value);
+            control.add(element);
           }
-          control.value = String(value ?? "");
+          if (!control.multiple) control.value = String(value ?? "");
         } else if (selector.ui_action) {
           control = document.createElement("select");
           for (const action of selector.ui_action.actions ?? []) control.add(new Option(action, action));
           control.value = value?.action ?? selector.ui_action.default_action ?? "none";
         } else {
           control = document.createElement("input");
-          control.type = selector.number ? "number" : selector.date ? "date" : "text";
+          control.type = selector.number ? "number" : selector.date ? "date" : selector.time ? "time" : "text";
           control.value = String(value ?? "");
           if (selector.number) {
             for (const key of ["min", "max", "step"]) {
@@ -190,6 +193,7 @@ customElements.define("ha-form", class extends HTMLElement {
         control.dataset.field = schema.name;
         control.addEventListener("change", () => {
           const next = selector.boolean ? control.checked
+            : control.multiple ? [...control.selectedOptions].map((option) => option.value)
             : selector.number ? (control.value === "" ? "" : control.valueAsNumber)
               : selector.ui_action ? { action: control.value } : control.value;
           this.update(schema.name, next);

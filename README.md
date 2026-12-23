@@ -54,6 +54,14 @@ can hold up to ten pictures, notes and recordings in any order.
   clear completed items and undo for deletions.
   Items carry details, so a list also works as a stack of longer notes. Home Assistant keeps the list, so every device, the To-do view
   and automations see the same state.
+- **Calendars (1.6.0)** — a page lists the coming events of one or more
+  calendars, grouped by day, from any calendar integration.
+- **Countdowns (1.6.0)** — "12 days" until the holidays in large type, yearly
+  for birthdays, or to the date of an `input_datetime`.
+- **Pages by time of day (1.6.0)** — show a page only on certain weekdays and
+  between two times, such as the school checklist on weekday mornings.
+- **Quick-add suggestions (1.6.0)** — the usual items as one-tap buttons under
+  a shopping list.
 - **History** — notes from entities show their last changes with time and
   person, straight from Home Assistant's logbook.
 - **No Markdown required** — the editor's note box has buttons for bold,
@@ -241,6 +249,15 @@ slides:
   - qr: "WIFI:T:WPA;S:Guest;P:secret;;"      # a QR code above the note text: Wi-Fi, a link or any text
     note: "Guest Wi-Fi"
   - qr_entity: input_text.share_link         # QR content from an entity's state
+  - calendar_entity:                         # coming events of one or more calendars, by day
+      - calendar.family
+      - calendar.waste_collection
+    calendar_days: 7                         # how far ahead, from today (1–62)
+  - countdown: "2027-07-24"                  # days to go in large type, days since afterwards
+    countdown_repeat: yearly                 # none | yearly: count to the next anniversary
+  - countdown_entity: input_datetime.trip    # the date from an input_datetime or timestamp sensor
+  - todo_entity: todo.shopping
+    todo_suggestions: [Milk, Bread, Eggs]    # one-tap buttons under the list
   - audio: media-source://media_source/local/pinboard/memo.webm   # a recording or any audio file
     title: Voice memo
   - audio_entity: input_text.garage_memo     # audio from an entity; record button on the card
@@ -250,6 +267,11 @@ slides:
     visible:                                 # shown only while the condition holds
       entity: binary_sensor.driveway_motion
       state: "on"
+  - note: Lunch boxes and school bags
+    visible:                                 # days and times, with or without an entity
+      weekdays: [mon, tue, wed, thu, fri]
+      after: "06:30"
+      before: "08:15"
     hold_action:                             # per-page override of the card's actions
       action: more-info
       entity: camera.driveway
@@ -381,9 +403,15 @@ string is treated as `image`.
 | `text_color` | `auto` | Text on a note page: `auto` picks dark or light for contrast with `color`, `light` and `dark` force it, any CSS colour works too. |
 | `qr` | – | Draws a QR code on the note page above the text: a link, a Wi-Fi string (`WIFI:T:WPA;S:name;P:password;;`) or any text. An entry with only `qr` is a QR page. |
 | `qr_entity` | – | The QR content comes from this entity's state instead; an empty state shows no code. |
+| `calendar_entity` | – | One `calendar.*` entity or a list. The note page lists their coming events by day; `note` becomes the text above. |
+| `calendar_days` | `7` | How many days ahead the calendar list reaches, from today. 1 to 62. |
+| `countdown` | – | `2027-07-24` or `2027-07-24 18:00`. The note page shows the days (hours, minutes on the last day) until then in large type, and the days since afterwards. |
+| `countdown_entity` | – | Count down to this entity's state instead: an `input_datetime` with a date, a timestamp sensor or any entity whose state is a date. |
+| `countdown_repeat` | `none` | `yearly` counts to the next anniversary of the date, for birthdays and holidays. |
+| `todo_suggestions` | – | Items offered as one-tap buttons under a to-do list. Open items are left out; a completed one is ticked open again instead of added twice. |
 | `markers` | – | A list of pins on the picture. See [Marker](#marker). |
 | `kind` | – | `image`, `note` or `audio`. Only needed for an entry that has no content yet; the editor sets it. |
-| `visible` | – | One condition or a list: `{ entity, state }`, `{ entity, state_not }` or `{ entity, attribute, state }`. `state` may be a list. Without `state` the page shows whenever the entity is available. The page is only part of the sequence while every condition holds. |
+| `visible` | – | One condition or a list: `{ entity, state }`, `{ entity, state_not }` or `{ entity, attribute, state }`. `state` may be a list. Without `state` the page shows whenever the entity is available. `weekdays` (`[mon, …, sun]`), `after` and `before` (`"06:30"`) limit a condition to days and times, with or without an entity; a window from 22:00 to 06:00 runs over midnight. The page is only part of the sequence while every condition holds. |
 | `tap_action`, `hold_action`, `double_tap_action` | card's | Per-page overrides of the card's actions. |
 
 ### Marker

@@ -4,6 +4,9 @@ import {
   DIRECTIONS,
   EXPIRED_MODES,
   TODO_SORTS,
+  COUNTDOWN_REPEATS,
+  CALENDAR_DAYS,
+  MAX_CALENDAR_DAYS,
   IMAGE_FITS,
   LAYOUTS,
   NOTE_STYLES,
@@ -19,6 +22,7 @@ import { parseAspectRatio } from "./config";
 import { UploadError, preferredAudioType, uploadAudio, uploadPicture } from "./upload";
 import { configPages, expandSlides, hasAudio, hasNote, hasPicture, normalizePage } from "./config";
 import { NOTE_COLOR_PRESETS } from "./notes";
+import { WEEKDAYS, normalizeWeekdays } from "./schedule";
 import { buildToolbar } from "./markdown-toolbar";
 import { resolveLanguage, translate } from "./i18n";
 import { EDITOR_STYLES } from "./styles";
@@ -39,7 +43,8 @@ const UPLOAD_TARGETS = ["image", "media"];
 const EDITOR_DEFAULTS: Record<string, unknown> = {};
 const PAGE_KEYS: Array<keyof PageConfig> = [
   "kind", "title", "image", "image_entity", "note", "note_entity", "note_attribute", "todo_entity",
-  "expires", "starts", "color", "text_color", "qr", "qr_entity", "markers", "audio", "audio_entity", "visible", "tap_action", "hold_action", "double_tap_action",
+  "expires", "starts", "color", "text_color", "qr", "qr_entity", "calendar_entity", "calendar_days", "countdown",
+  "countdown_entity", "countdown_repeat", "todo_suggestions", "markers", "audio", "audio_entity", "visible", "tap_action", "hold_action", "double_tap_action",
 ];
 type EntryKind = "image" | "note" | "audio" | "both";
 type TemplateKind = "shopping" | "family" | "maintenance";
@@ -801,8 +806,12 @@ export class PinboardCardEditor extends HTMLElement {
     const page = this._page();
     const messages: string[] = [];
     if (this._hass) {
-      for (const key of ["image_entity", "note_entity", "todo_entity", "audio_entity"] as const) {
-        const id = page[key];
+      const calendars = Array.isArray(page.calendar_entity) ? page.calendar_entity : page.calendar_entity ? [page.calendar_entity] : [];
+      const ids = [
+        ...(["image_entity", "note_entity", "todo_entity", "audio_entity", "countdown_entity"] as const).map((key) => page[key]),
+        ...calendars,
+      ];
+      for (const id of ids) {
         if (!id) continue;
         const entity = this._hass.states[id];
         if (!entity) messages.push(t("editor_setup_missing", { entity: id }));
@@ -1400,6 +1409,7 @@ export class PinboardCardEditor extends HTMLElement {
       schema.push(
         section("note", "mdi:note-text-outline", kind === "note" || kind === "both", [
           { name: "todo_entity", selector: { entity: { filter: [{ domain: "todo" }] } } },
+          ...(page.todo_entity ? [{ name: "todo_suggestions", selector: { text: {} } }] : []),
           { name: "note_entity", selector: { entity: {} } },
           {
             name: "note_attribute",
@@ -1408,6 +1418,28 @@ export class PinboardCardEditor extends HTMLElement {
           },
           { name: "qr", selector: { text: {} } },
           { name: "qr_entity", selector: { entity: {} } },
+        ]),
+      );
+    }
+    if (kind !== "audio" || hasNote(page)) {
+      const calendar = Array.isArray(page.calendar_entity) ? page.calendar_entity.length > 0 : Boolean(page.calendar_entity);
+      const counting = Boolean(page.countdown || page.countdown_entity);
+      schema.push(
+        section("dates", "mdi:calendar-clock", calendar || counting, [
+          { name: "calendar_entity", selector: { entity: { filter: [{ domain: "calendar" }], multiple: true } } },
+          ...(calendar
+            ? [{ name: "calendar_days", selector: { number: { min: 1, max: MAX_CALENDAR_DAYS, step: 1, mode: "box", unit_of_measurement: "d" } } }]
+            : []),
+          { name: "countdown", selector: { date: {} } },
+          { name: "countdown_entity", selector: { entity: {} } },
+          ...(counting
+            ? [{
+                name: "countdown_repeat",
+                selector: {
+                  select: { mode: "dropdown", options: COUNTDOWN_REPEATS.map((value) => ({ value, label: t(`countdown_repeat_${value}`) })) },
+                },
+              }]
+            : []),
         ]),
       );
     }
@@ -1464,6 +1496,21 @@ export class PinboardCardEditor extends HTMLElement {
       section("visibility", "mdi:eye-outline", Boolean(page.visible), [
         { name: "visible_entity", selector: { entity: {} } },
         { name: "visible_state", selector: { text: {} } },
+        {
+          name: "visible_weekdays",
+          selector: {
+            select: { multiple: true, mode: "list", options: WEEKDAYS.map((value) => ({ value, label: t(`weekday_${value}`) })) },
+          },
+        },
+        {
+          name: "visible_window",
+          type: "grid",
+          flatten: true,
+          schema: [
+            { name: "visible_after", selector: { time: {} } },
+            { name: "visible_before", selector: { time: {} } },
+          ],
+        },
         { name: "visible_help", type: "constant", value: "" },
       ]),
       section("page_actions", "mdi:gesture-tap", Boolean(page.hold_action || page.double_tap_action), [
@@ -1590,6 +1637,17 @@ export class PinboardCardEditor extends HTMLElement {
       starts: page.starts ?? "",
       color: page.color ?? "",
       text_color: page.text_color ?? "",
+      qr: page.qr ?? "",
+      qr_entity: page.qr_entity ?? "",
+      calendar_entity: Array.isArray(page.calendar_entity) ? page.calendar_entity : page.calendar_entity ? [page.calendar_entity] : [],
+      calendar_days: page.calendar_days ?? CALENDAR_DAYS,
+      countdown: page.countdown ?? "",
+      countdown_entity: page.countdown_entity ?? "",
+      countdown_repeat: page.countdown_repeat ?? "none",
+      todo_suggestions: Array.isArray(page.todo_suggestions) ? page.todo_suggestions.join(", ") : page.todo_suggestions ?? "",
+      visible_weekdays: normalizeWeekdays(firstCondition(page)?.weekdays),
+      visible_after: firstCondition(page)?.after ?? "",
+      visible_before: firstCondition(page)?.before ?? "",
       audio: typeof page.audio === "object" && page.audio !== null ? page.audio.media_content_id : page.audio ?? "",
       audio_entity: page.audio_entity ?? "",
       visible_entity: firstCondition(page)?.entity ?? "",
@@ -1614,27 +1672,51 @@ export class PinboardCardEditor extends HTMLElement {
     if (!this._config) return;
     const value = ev.detail.value ?? {};
     const page: PageConfig = { ...this._page() };
+    const visibleKeys = ["visible_entity", "visible_state", "visible_weekdays", "visible_after", "visible_before"];
     for (const [key, raw] of Object.entries(value)) {
-      if (key === "visible_entity" || key === "visible_state") continue;
+      if (visibleKeys.includes(key)) continue;
       const target = key === "page_title" ? "title" : key;
       if (!(PAGE_KEYS as string[]).includes(target) || target === "kind" || target === "markers") continue;
       const isNoneAction = (target === "hold_action" || target === "double_tap_action") && (raw as { action?: string })?.action === "none";
-      if (raw === undefined || raw === null || raw === "" || isNoneAction) {
+      const isDefault =
+        (target === "calendar_days" && Number(raw) === CALENDAR_DAYS) ||
+        (target === "countdown_repeat" && raw === "none") ||
+        (Array.isArray(raw) && raw.length === 0);
+      if (raw === undefined || raw === null || raw === "" || isNoneAction || isDefault) {
         delete page[target as keyof PageConfig];
+      } else if (target === "todo_suggestions" || target === "calendar_entity") {
+        const list = (Array.isArray(raw) ? raw : String(raw).split(",")).map((item) => String(item).trim()).filter(Boolean);
+        if (!list.length) delete page[target];
+        else if (target === "calendar_entity") page.calendar_entity = list.length === 1 ? list[0] : list;
+        else page.todo_suggestions = list;
       } else {
         (page as Record<string, unknown>)[target] = raw;
       }
     }
-    if ("visible_entity" in value || "visible_state" in value) {
-      const entity = String(value.visible_entity ?? firstCondition(page)?.entity ?? "").trim();
-      const state = String(value.visible_state ?? stateText(firstCondition(page)?.state)).trim();
-      if (!entity) {
-        delete page.visible;
-      } else {
-        const condition: VisibilityCondition = { entity };
+    if (visibleKeys.some((key) => key in value)) {
+      // The form edits the first condition; further conditions from YAML stay as they are.
+      const first = firstCondition(page);
+      const rest = Array.isArray(page.visible) ? page.visible.slice(1) : [];
+      const entity = String(value.visible_entity ?? first?.entity ?? "").trim();
+      const state = String(value.visible_state ?? stateText(first?.state)).trim();
+      const weekdays = normalizeWeekdays("visible_weekdays" in value ? value.visible_weekdays : first?.weekdays);
+      const clock = (raw: unknown) => String(raw ?? "").trim().replace(/^(\d{1,2}:\d{2}):00$/, "$1");
+      const after = clock("visible_after" in value ? value.visible_after : first?.after);
+      const before = clock("visible_before" in value ? value.visible_before : first?.before);
+      const condition: VisibilityCondition = {};
+      if (entity) {
+        condition.entity = entity;
         if (state) condition.state = state.includes(",") ? state.split(",").map((s) => s.trim()).filter(Boolean) : state;
-        page.visible = condition;
+        else if (first?.entity === entity && first.state_not !== undefined) condition.state_not = first.state_not;
+        if (first?.entity === entity && first.attribute) condition.attribute = first.attribute;
       }
+      // All seven days is the same as no restriction.
+      if (weekdays.length && weekdays.length < 7) condition.weekdays = weekdays;
+      if (after) condition.after = after;
+      if (before) condition.before = before;
+      const conditions = [...(Object.keys(condition).length ? [condition] : []), ...rest];
+      if (!conditions.length) delete page.visible;
+      else page.visible = conditions.length === 1 ? conditions[0] : conditions;
     }
     // The kind marker is only needed while an entry has no content of its own.
     if (page.kind === "note" && hasNote(page)) delete page.kind;

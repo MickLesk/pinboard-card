@@ -1,4 +1,4 @@
-import type { ActionConfig, NormalizedConfig, Transition, Direction, Side, ImageFit, Layout, NoteStyle, ExpiredMode, TodoSort } from "./types";
+import type { ActionConfig, NormalizedConfig, Transition, Direction, Side, ImageFit, Layout, NoteStyle, ExpiredMode, TodoSort, CountdownRepeat } from "./types";
 
 export const CARD_TYPE = "pinboard-card";
 export const EDITOR_TYPE = "pinboard-card-editor";
@@ -18,6 +18,12 @@ export const MAX_SLIDES = 10;
 export const NOTE_STYLES: NoteStyle[] = ["plain", "sticky"];
 export const EXPIRED_MODES: ExpiredMode[] = ["dim", "hide"];
 export const TODO_SORTS: TodoSort[] = ["manual", "due"];
+export const COUNTDOWN_REPEATS: CountdownRepeat[] = ["none", "yearly"];
+/** Default and largest reach of a calendar page, in days from today. */
+export const CALENDAR_DAYS = 7;
+export const MAX_CALENDAR_DAYS = 62;
+/** A calendar page asks Home Assistant for its events again after this long. */
+export const CALENDAR_REFRESH_MS = 15 * 60 * 1000;
 export const ASPECT_RATIOS = ["16:9", "4:3", "3:2", "1:1", "3:4", "9:16", "auto"];
 
 export const NOTE_ENTITY_DOMAINS = ["input_text", "text"];
