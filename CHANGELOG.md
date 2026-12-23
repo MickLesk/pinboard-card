@@ -5,6 +5,34 @@ All notable changes to Pinboard are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Calendar pages: `calendar_entity` lists the coming events of one or more
+  calendars on a note page, grouped by day ("Today", "Tomorrow", then the
+  date), with all-day events first and the location below. `calendar_days`
+  sets how far ahead (default 7). Events come from `calendar.get_events`, are
+  fetched again every 15 minutes or when a calendar changes, and finished
+  events drop off on their own.
+- Countdown pages: `countdown` shows the days until a date in large type,
+  hours and minutes on the last day, and the days since afterwards.
+  `countdown_repeat: yearly` counts to the next anniversary, and
+  `countdown_entity` takes the date from an `input_datetime` or a timestamp
+  sensor.
+- Pages by time of day: `visible` conditions take `weekdays`, `after` and
+  `before`, with or without an entity, so a page can show only on weekday
+  mornings or from 22:00 to 06:00. The editor offers the days and times next
+  to the entity condition.
+- `todo_suggestions` offers the usual items as one-tap buttons under a to-do
+  list. Items already open are left out; a completed one is reopened instead
+  of added twice.
+- The editor has a "Calendar and countdown" section for note pages and a
+  suggestions field for to-do pages.
+
+### Fixed
+
+- The editor showed an empty QR code field for pages that already had `qr`
+  or `qr_entity` set.
+
 ## [1.5.0] - 2026-11-11
 
 ### Added

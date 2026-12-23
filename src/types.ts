@@ -6,6 +6,7 @@ export type Layout = "stack" | "grid";
 export type NoteStyle = "plain" | "sticky";
 export type ExpiredMode = "dim" | "hide";
 export type TodoSort = "manual" | "due";
+export type CountdownRepeat = "none" | "yearly";
 
 export type ActionName =
   | "flip"
@@ -55,14 +56,20 @@ export interface Marker {
   entity: string;
 }
 
-/** A page is shown only while every condition holds. */
+/** A page is shown only while every condition holds. A condition checks an entity, a time window, or both. */
 export interface VisibilityCondition {
-  entity: string;
+  entity?: string;
   /** Match the state (or one of the states). Without state and state_not, any state except unavailable/unknown counts. */
   state?: string | string[];
   state_not?: string | string[];
   /** Compare an attribute instead of the state. */
   attribute?: string;
+  /** Only on these days: mon, tue, wed, thu, fri, sat, sun. */
+  weekdays?: string[] | string;
+  /** Only from this time of day ("07:00"); with `before`, a window that may run over midnight. */
+  after?: string;
+  /** Only until this time of day ("09:00"). */
+  before?: string;
 }
 
 export interface PageConfig {
@@ -88,6 +95,18 @@ export interface PageConfig {
   qr?: string;
   /** An entity whose state is the QR content. */
   qr_entity?: string;
+  /** One or more calendar.* entities whose coming events are listed on the page. */
+  calendar_entity?: string | string[];
+  /** How many days ahead the calendar list reaches, from today. */
+  calendar_days?: number;
+  /** A date ("2026-12-24") or date and time the page counts down to, and counts up from afterwards. */
+  countdown?: string;
+  /** An input_datetime, a timestamp sensor or any entity whose state is a date. */
+  countdown_entity?: string;
+  /** "yearly" counts to the next anniversary of the date: birthdays, holidays. */
+  countdown_repeat?: CountdownRepeat;
+  /** Items offered as one-tap buttons under a to-do list; open items are left out. */
+  todo_suggestions?: string[] | string;
   /** Pins on the picture with a label: "here is the stopcock". */
   markers?: MarkerConfig[];
   /** A voice memo or any audio file: URL or media-source id. */
@@ -116,6 +135,12 @@ export interface NormalizedPage {
   text_color: string;
   qr: string;
   qr_entity: string;
+  calendar_entity: string[];
+  calendar_days: number;
+  countdown: string;
+  countdown_entity: string;
+  countdown_repeat: CountdownRepeat;
+  todo_suggestions: string[];
   markers: Marker[];
   audio: string | MediaValue | undefined;
   audio_entity: string;

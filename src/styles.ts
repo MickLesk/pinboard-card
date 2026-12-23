@@ -607,6 +607,123 @@ ha-card {
   color: var(--error-color, #c62828);
   font-size: 0.9em;
 }
+.note-body .countdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: 8px;
+  margin: 4px 0 12px;
+  text-align: center;
+}
+.countdown-value {
+  font-size: clamp(2.2em, 14cqi, 4.2em);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.countdown-unit {
+  font-size: 1.25em;
+  font-weight: 500;
+}
+.countdown-caption {
+  flex-basis: 100%;
+  margin-top: 6px;
+  font-size: 0.9em;
+  opacity: 0.75;
+}
+.countdown.countdown-now .countdown-value {
+  color: var(--primary-color);
+}
+.tinted .countdown.countdown-now .countdown-value,
+.custom-text .countdown.countdown-now .countdown-value {
+  color: inherit;
+}
+.countdown.countdown-past .countdown-value {
+  opacity: 0.75;
+}
+.countdown.countdown-error {
+  color: var(--error-color, #c62828);
+  font-size: 0.9em;
+}
+.agenda {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  margin: 4px 0 8px;
+  line-height: 1.4;
+}
+.agenda-day,
+.agenda-event {
+  display: contents;
+}
+.agenda-date {
+  grid-column: 1 / -1;
+  font-size: 0.78em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.7;
+  margin: 10px 0 2px;
+}
+.agenda-day:first-child .agenda-date {
+  margin-top: 0;
+}
+.agenda-time,
+.agenda-summary {
+  padding-top: 3px;
+}
+.agenda-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.agenda-summary {
+  overflow-wrap: anywhere;
+}
+.agenda-detail {
+  grid-column: 2;
+  margin-top: -1px;
+  font-size: 0.82em;
+  opacity: 0.7;
+  overflow-wrap: anywhere;
+}
+.todo-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+.todo-suggestion {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font: inherit;
+  font-size: 0.85em;
+  line-height: 1.5;
+  padding: 3px 10px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+  background: rgba(127, 127, 127, 0.1);
+  color: inherit;
+  cursor: pointer;
+}
+.todo-suggestion:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+.todo-suggestion:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.todo-suggestion:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.todo-suggestion ha-icon {
+  --mdc-icon-size: 16px;
+}
 .checklist {
   display: flex;
   flex-direction: column;

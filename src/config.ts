@@ -1,4 +1,5 @@
-import { DEFAULTS, DIRECTIONS, EXPIRED_MODES, IMAGE_FITS, LAYOUTS, MAX_SLIDES, NOTE_STYLES, SIDES, TODO_SORTS, TRANSITIONS } from "./const";
+import { CALENDAR_DAYS, COUNTDOWN_REPEATS, DEFAULTS, DIRECTIONS, EXPIRED_MODES, MAX_CALENDAR_DAYS, IMAGE_FITS, LAYOUTS, MAX_SLIDES, NOTE_STYLES, SIDES, TODO_SORTS, TRANSITIONS } from "./const";
+import { hasTimeWindow, normalizeWeekdays, timeWindowHolds } from "./schedule";
 import type {
   ActionConfig,
   PinboardCardConfig,
@@ -122,14 +123,34 @@ function normalizeVisibility(value: unknown): VisibilityCondition[] {
   const list = Array.isArray(value) ? value : value ? [value] : [];
   const out: VisibilityCondition[] = [];
   for (const raw of list as VisibilityCondition[]) {
-    if (!raw || typeof raw !== "object" || typeof raw.entity !== "string" || !raw.entity.trim()) continue;
-    const condition: VisibilityCondition = { entity: raw.entity.trim() };
-    if (raw.state !== undefined) condition.state = Array.isArray(raw.state) ? raw.state.map(String) : String(raw.state);
-    if (raw.state_not !== undefined) {
-      condition.state_not = Array.isArray(raw.state_not) ? raw.state_not.map(String) : String(raw.state_not);
+    if (!raw || typeof raw !== "object") continue;
+    const condition: VisibilityCondition = {};
+    const entity = typeof raw.entity === "string" ? raw.entity.trim() : "";
+    if (entity) {
+      condition.entity = entity;
+      if (raw.state !== undefined) condition.state = Array.isArray(raw.state) ? raw.state.map(String) : String(raw.state);
+      if (raw.state_not !== undefined) {
+        condition.state_not = Array.isArray(raw.state_not) ? raw.state_not.map(String) : String(raw.state_not);
+      }
+      if (raw.attribute) condition.attribute = str(raw.attribute).trim();
     }
-    if (raw.attribute) condition.attribute = str(raw.attribute).trim();
+    const weekdays = normalizeWeekdays(raw.weekdays);
+    if (weekdays.length) condition.weekdays = weekdays;
+    if (raw.after !== undefined && raw.after !== null && str(raw.after).trim()) condition.after = str(raw.after).trim();
+    if (raw.before !== undefined && raw.before !== null && str(raw.before).trim()) condition.before = str(raw.before).trim();
+    if (!condition.entity && !hasTimeWindow({ weekdays, after: condition.after, before: condition.before })) continue;
     out.push(condition);
+  }
+  return out;
+}
+
+function stringList(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  const out: string[] = [];
+  for (const raw of list) {
+    if (raw === undefined || raw === null || typeof raw === "object") continue;
+    const text = String(raw).trim();
+    if (text && !out.includes(text)) out.push(text);
   }
   return out;
 }
@@ -155,6 +176,12 @@ export function normalizePage(page: PageConfig): NormalizedPage {
     text_color: str(page.text_color).trim(),
     qr: str(page.qr),
     qr_entity: str(page.qr_entity).trim(),
+    calendar_entity: stringList(page.calendar_entity),
+    calendar_days: Math.round(num(page.calendar_days, CALENDAR_DAYS, 1, MAX_CALENDAR_DAYS)),
+    countdown: str(page.countdown).trim(),
+    countdown_entity: str(page.countdown_entity).trim(),
+    countdown_repeat: pick(page.countdown_repeat, COUNTDOWN_REPEATS, "none"),
+    todo_suggestions: stringList(page.todo_suggestions),
     markers: normalizeMarkers(page.markers),
     audio: page.audio === null || page.audio === "" ? undefined : (page.audio as string | MediaValue | undefined),
     audio_entity: str(page.audio_entity).trim(),
@@ -165,14 +192,19 @@ export function normalizePage(page: PageConfig): NormalizedPage {
   };
 }
 
-/** True when every condition of the page holds for the given states. Pages without conditions are always visible. */
+/**
+ * True when every condition of the page holds for the given states and time. Pages without conditions are always
+ * visible; before Home Assistant has sent its states, only time windows count.
+ */
 export function conditionsHold(
   conditions: VisibilityCondition[],
   states: Record<string, { state: string; attributes: Record<string, unknown> }> | undefined,
+  now = new Date(),
 ): boolean {
-  if (!conditions.length) return true;
-  if (!states) return true;
   return conditions.every((condition) => {
+    const window = { weekdays: normalizeWeekdays(condition.weekdays), after: condition.after, before: condition.before };
+    if (!timeWindowHolds(window, now)) return false;
+    if (!condition.entity || !states) return true;
     const entity = states[condition.entity];
     if (!entity) return false;
     const raw = condition.attribute ? entity.attributes[condition.attribute] : entity.state;
@@ -214,6 +246,12 @@ export function configPages(config: PinboardCardConfig): PageConfig[] {
       text_color: config.text_color,
       qr: config.qr,
       qr_entity: config.qr_entity,
+      calendar_entity: config.calendar_entity,
+      calendar_days: config.calendar_days,
+      countdown: config.countdown,
+      countdown_entity: config.countdown_entity,
+      countdown_repeat: config.countdown_repeat,
+      todo_suggestions: config.todo_suggestions,
       markers: config.markers,
       audio: config.audio,
       audio_entity: config.audio_entity,
@@ -226,9 +264,39 @@ export function hasPicture(page: PageConfig | NormalizedPage): boolean {
   return Boolean(page.image) || Boolean(page.image_entity);
 }
 
-export function hasNote(page: PageConfig | NormalizedPage): boolean {
-  return Boolean(page.note) || Boolean(page.note_entity) || Boolean(page.todo_entity) || Boolean(page.qr) || Boolean(page.qr_entity);
+export function hasCalendar(page: PageConfig | NormalizedPage): boolean {
+  const value = page.calendar_entity;
+  return Array.isArray(value) ? value.some((id) => String(id).trim()) : Boolean(value);
 }
+
+export function hasCountdown(page: PageConfig | NormalizedPage): boolean {
+  return Boolean(page.countdown) || Boolean(page.countdown_entity);
+}
+
+export function hasNote(page: PageConfig | NormalizedPage): boolean {
+  return (
+    Boolean(page.note) ||
+    Boolean(page.note_entity) ||
+    Boolean(page.todo_entity) ||
+    Boolean(page.qr) ||
+    Boolean(page.qr_entity) ||
+    hasCalendar(page) ||
+    hasCountdown(page)
+  );
+}
+
+/** The note parts an image or audio slide leaves to the note slide of the same entry. */
+const NOTE_PARTS = {
+  note: "",
+  note_entity: "",
+  note_attribute: "",
+  todo_entity: "",
+  qr: "",
+  qr_entity: "",
+  calendar_entity: [] as string[],
+  countdown: "",
+  countdown_entity: "",
+};
 
 /** An entry with a picture, a note and/or audio becomes one slide per part; an empty entry is an empty picture slide. */
 export function expandSlides(entries: NormalizedPage[]): Slide[] {
@@ -238,13 +306,13 @@ export function expandSlides(entries: NormalizedPage[]): Slide[] {
     const note = hasNote(entry) || entry.kind === "note";
     const audio = hasAudio(entry) || entry.kind === "audio";
     if (picture || (!note && !audio)) {
-      slides.push({ ...entry, kind: "image", entry: index, note: "", note_entity: "", note_attribute: "", todo_entity: "", qr: "", qr_entity: "", audio: undefined, audio_entity: "" });
+      slides.push({ ...entry, ...NOTE_PARTS, kind: "image", entry: index, audio: undefined, audio_entity: "" });
     }
     if (note) {
       slides.push({ ...entry, kind: "note", entry: index, image: undefined, image_entity: "", audio: undefined, audio_entity: "" });
     }
     if (audio) {
-      slides.push({ ...entry, kind: "audio", entry: index, image: undefined, image_entity: "", note: "", note_entity: "", note_attribute: "", todo_entity: "", qr: "", qr_entity: "" });
+      slides.push({ ...entry, ...NOTE_PARTS, kind: "audio", entry: index, image: undefined, image_entity: "" });
     }
   });
   return slides;

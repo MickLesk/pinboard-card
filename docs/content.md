@@ -101,6 +101,16 @@ the new order is saved in Home Assistant through `todo/item/move`. The
 handle is hidden with `todo_sort: due`, where the list's order is not
 shown.
 
+`todo_suggestions` puts the things you buy every week under the list as
+one-tap buttons. A tap adds the item; when the same item is already among
+the completed ones it is ticked open again instead of added twice, and an
+item that is already open is not offered.
+
+```yaml
+todo_entity: todo.shopping
+todo_suggestions: [Milk, Bread, Eggs, Coffee]
+```
+
 ### Checklists in note text
 
 Lines like `- [ ] Bread` and `- [x] Milk` in a note become checkboxes. When
@@ -188,6 +198,56 @@ Escape `;`, `:` and `\` in the network name or password with a backslash.
 empty, unknown or unavailable the page shows only the note text. The code is
 always drawn black on white with a quiet zone, so it scans on every page
 colour; content longer than about 2300 bytes is refused with a message.
+
+### Calendars
+
+`calendar_entity` lists the coming events of one or more `calendar.*`
+entities on a note page, grouped by day: "Today", "Tomorrow", then the
+weekday and date. All-day events come first and read "All day"; an event
+that began on an earlier day and still runs is listed today. With several
+calendars each event names its calendar next to its location.
+
+```yaml
+type: custom:pinboard-card
+title: This week
+calendar_entity:
+  - calendar.family
+  - calendar.waste_collection
+calendar_days: 7
+color: blue
+```
+
+`calendar_days` is how far ahead the list reaches, from today (1 to 62,
+default 7). The events come from the `calendar.get_events` action, so every
+calendar integration works: Local Calendar, Google, CalDAV, waste collection
+schedules and others. They are fetched again every 15 minutes, as soon as a
+calendar entity changes, and finished events leave the list on their own.
+With a single calendar and no `title`, the page is named after it. `note` is
+shown as text above the list.
+
+### Countdowns
+
+`countdown` shows how many days are left until a date, in large type, and
+how many have passed since once it is over. A date with a time counts the
+hours and then the minutes on the last day. The note text follows below.
+
+```yaml
+slides:
+  - countdown: "2027-07-24"
+    title: Summer holiday
+    note: Tent, sleeping bags, sun cream.
+    color: green
+  - countdown: "2016-03-02"
+    countdown_repeat: yearly
+    title: Mia's birthday
+  - countdown_entity: input_datetime.next_trip
+```
+
+`countdown_repeat: yearly` counts to the next anniversary, for birthdays and
+holidays; on the day itself the page reads "Today". `countdown_entity` takes
+the date from an entity instead: an `input_datetime` with a date, a sensor
+with a timestamp or any entity whose state is a date. While it has none the
+page says so.
 
 ### History
 
@@ -314,10 +374,10 @@ both off; `action: expand` makes any tap, hold or double tap open it.
 
 ## Conditional pages
 
-A page can depend on an entity. It joins the sequence while the condition
-holds and leaves it otherwise, so a card can show the doorbell camera only
-while someone is at the door, or a "heating fault" note only while the boiler
-reports one.
+A page can depend on an entity or on the time. It joins the sequence while
+the condition holds and leaves it otherwise, so a card can show the doorbell
+camera only while someone is at the door, a "heating fault" note only while
+the boiler reports one, or the school timetable only on weekday mornings.
 
 ```yaml
 slides:
@@ -337,8 +397,30 @@ slides:
 `state` accepts a single value or a list, `state_not` the opposite,
 `attribute` compares an attribute instead of the state, and a condition
 without `state` holds whenever the entity is available. Several conditions
-must all hold. The editor offers one entity and state per page; lists and
-attributes are YAML only.
+must all hold.
+
+`weekdays`, `after` and `before` limit a page to certain days and times, with
+or without an entity in the same condition. `after` counts from that minute,
+`before` up to it; when `after` is later than `before` the window runs over
+midnight. Pages are checked every 30 seconds.
+
+```yaml
+slides:
+  - note: "**School:** lunch boxes, sports kit on Tuesday."
+    visible:
+      weekdays: [mon, tue, wed, thu, fri]
+      after: "06:30"
+      before: "08:15"
+  - note: Lock the back door and switch off the garden lights.
+    visible:
+      entity: person.mickey
+      state: home
+      after: "22:00"
+      before: "02:00"
+```
+
+The editor offers one entity and state, the days and the two times per page;
+further conditions, `state_not` and attributes are YAML only.
 
 ## Actions per page
 
